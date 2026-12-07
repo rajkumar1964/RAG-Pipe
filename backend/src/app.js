@@ -18,7 +18,7 @@ app.use(express.static(path.join(__dirname, '..', 'dist')))
 
 const allowedOrigins = [
     "http://localhost:5173",
-    "https://rag-pipe-86ej.onrender.com"
+    "https://rag-pipe-1-yxen.onrender.com"
 ];
 app.use(cors({
     origin: allowedOrigins,

@@ -2,11 +2,10 @@ import axios from 'axios'
 
 // const api = axios.create({
 //   baseURL:"http://localhost:3000",
-//           "https://rag-pipe-86ej.onrender.com",
 //   withCredentials: true
 // });
 const api = axios.create({
-  baseURL:"https://rag-pipe-86ej.onrender.com",
+  baseURL:"https://rag-pipe-1-yxen.onrender.com",
   withCredentials: true
 });
 
