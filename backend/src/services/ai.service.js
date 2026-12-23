@@ -2,7 +2,7 @@ import dns from 'dns';
 dns.setDefaultResultOrder('ipv4first');
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatMistralAI } from "@langchain/mistralai"
-import { HumanMessage, SystemMessage, AIMessage, tool, createAgent } from "langchain"
+import { HumanMessage, SystemMessage, AIMessage, tool, createAgent, modelFallbackMiddleware } from "langchain"
 import * as z from "zod"
 import { searchinternet } from "../services/internet.service.js";
 import { sendEmail as sendEmailService } from "./mail.service.js";
@@ -19,13 +19,15 @@ const Chatgroq = new ChatGroq({
 const geminimodel = new ChatGoogleGenerativeAI({
   apiKey: process.env.GEMINI_API_KEY,
   model: "gemini-3.8-flash",
-  timeout: 60000,
+  timeout: 30000,
+  maxRetries: 0, // fail ho to baar-baar retry nahi
 });
 
 const mistralmodel = new ChatMistralAI({
   apiKey: process.env.MISTRAL_API_KEY,
   model: "mistral-large-latest",
   timeout: 60000,
+  maxRetries: 1,
 })
 
 const SYSTEM_PROMPT = `You are a helpful, accurate assistant created by Abhishek Kumar, a Full Stack Developer and student at CT Institute of Technology and Research.
@@ -240,6 +242,7 @@ function getAgentForChat(chatId) {
     model:geminimodel,
     tools,
     systemPrompt: SYSTEM_PROMPT,
+    middleware: [modelFallbackMiddleware(mistralmodel)], // Gemini fail ho to Mistral
   });
 
   agentCache.set(key, agent);
@@ -304,9 +307,19 @@ export async function generateresponse(messages, chatId) {
     }
   }
 
-  const response = await agent.invoke({
-    messages: [...cleanMessages],
-  });
+  console.time(`agent-${chatId}`);
+  let response;
+  try {
+    response = await agent.invoke(
+      { messages: [...cleanMessages] },
+      { signal: AbortSignal.timeout(90000) } // max 90 second
+    );
+  } catch (err) {
+    console.error("AGENT ERROR:", err.status, err.message);
+    throw err;
+  } finally {
+    console.timeEnd(`agent-${chatId}`);
+  }
 
   console.dir(response, { depth: null });
   let finalContent = response.messages[response.messages.length - 1].content;
