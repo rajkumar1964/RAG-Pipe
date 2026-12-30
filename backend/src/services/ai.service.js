@@ -2,7 +2,7 @@ import dns from 'dns';
 dns.setDefaultResultOrder('ipv4first');
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatMistralAI } from "@langchain/mistralai"
-import { HumanMessage, SystemMessage, AIMessage, tool, createAgent, modelFallbackMiddleware } from "langchain"
+import { HumanMessage, SystemMessage, AIMessage, tool, createAgent, createMiddleware } from "langchain" // CHANGED
 import * as z from "zod"
 import { searchinternet } from "../services/internet.service.js";
 import { sendEmail as sendEmailService } from "./mail.service.js";
@@ -13,22 +13,43 @@ const Chatgroq = new ChatGroq({
   apiKey: process.env.CHATGROQ_API_KEY,
   model: "qwen/qwen3.8-27b",
   temperature: 0,
- timeout: 60000,
+  timeout: 15000, // CHANGED
+  maxRetries: 0, // CHANGED
 })
 
 const geminimodel = new ChatGoogleGenerativeAI({
   apiKey: process.env.GEMINI_API_KEY,
   model: "gemini-3.8-flash",
-  timeout: 30000,
   maxRetries: 0, // fail ho to baar-baar retry nahi
 });
 
 const mistralmodel = new ChatMistralAI({
   apiKey: process.env.MISTRAL_API_KEY,
   model: "mistral-large-latest",
-  timeout: 60000,
-  maxRetries: 1,
+  maxRetries: 0, // CHANGED
 })
+
+// CHANGED: har model call par time limit
+function withTimeout(promise, ms) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Model timeout ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
+// CHANGED: Mistral fail ya slow ho to Gemini
+const fastFallback = createMiddleware({
+  name: "fastFallback",
+  wrapModelCall: async (request, handler) => {
+    try {
+      return await withTimeout(handler(request), 25000);
+    } catch (err) {
+      console.error("Mistral failed, Gemini try:", err.message);
+      return await withTimeout(handler({ ...request, model: geminimodel }), 25000);
+    }
+  },
+});
 
 const SYSTEM_PROMPT = `You are a helpful, accurate assistant created by Abhishek Kumar, a Full Stack Developer and student at CT Institute of Technology and Research.
  
@@ -239,10 +260,10 @@ function getAgentForChat(chatId) {
   console.log(" AGENT TOOLS:", tools.map((t) => t.name));
 
   const agent = createAgent({
-    model:geminimodel,
+    model: mistralmodel, // CHANGED
     tools,
     systemPrompt: SYSTEM_PROMPT,
-    middleware: [modelFallbackMiddleware(mistralmodel)], // Gemini fail ho to Mistral
+    middleware: [fastFallback], // CHANGED
   });
 
   agentCache.set(key, agent);
@@ -259,10 +280,10 @@ export async function generateresponse(messages, chatId) {
   const agent = getAgentForChat(chatId);
 
   const formattedMessages = await Promise.all(
-    messages.map(async (msg) => {
+    messages.slice(-12).map(async (msg) => { // CHANGED: sirf last 12 messages
       if (msg.role === "user") {
         if (msg.imageurl) {
-          const imageResponse = await fetch(msg.imageurl);
+          const imageResponse = await fetch(msg.imageurl, { signal: AbortSignal.timeout(15000) }); // CHANGED
           const buffer = await imageResponse.arrayBuffer();
           const base64 = Buffer.from(buffer).toString('base64');
           const mimeType = imageResponse.headers.get('content-type') || 'image/jpeg';
@@ -312,7 +333,7 @@ export async function generateresponse(messages, chatId) {
   try {
     response = await agent.invoke(
       { messages: [...cleanMessages] },
-      { signal: AbortSignal.timeout(90000) } // max 90 second
+      { signal: AbortSignal.timeout(120000) } // CHANGED
     );
   } catch (err) {
     console.error("AGENT ERROR:", err.status, err.message);
@@ -329,18 +350,11 @@ export async function generateresponse(messages, chatId) {
   return finalContent;
 
 }
-// thsi si working with mistral and gemini model
-// export async function genratechattitle(message) { 
-//   const response = await Chatgroq.invoke([ 
-//     new SystemMessage(`you are helpful assistant that generates concise and descriptive titlesfor chat conversations. User will provide you wuth first message of a chat convesation and you will generate a title that captures the essence of the conversation in 2-4 words. The title should be clear , relevant , and engaging giving users a quick undestanding of the chat's topic `), 
-//     new HumanMessage(`Generate a title for a chat conversation based on the following first message :"${message} "`) 
-//   ]) 
-//   return response.content 
-// }
 
 export async function genratechattitle(message) {
-  const response = await Chatgroq.invoke([
-    new SystemMessage(`
+  try { // CHANGED: title fail ho to chat na ruke
+    const response = await Chatgroq.invoke([
+      new SystemMessage(`
       Generate a concise and descriptive title for the conversation.
 
       Rules:
@@ -350,15 +364,19 @@ export async function genratechattitle(message) {
       - Do not include reasoning.
       - Do not include <think> tags.
     `),
-    new HumanMessage(
-      `Generate a title based on this first message: "${message}"`
-    )
-  ]);
+      new HumanMessage(
+        `Generate a title based on this first message: "${message}"`
+      )
+    ]);
 
-  let title = response.content.toString();
+    let title = response.content.toString();
 
-  // Remove <think>...</think>
-  title = title.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    // Remove <think>...</think>
+    title = title.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 
-  return title;
+    return title;
+  } catch (err) {
+    console.error("TITLE ERROR:", err.message);
+    return "New Chat";
+  }
 }
