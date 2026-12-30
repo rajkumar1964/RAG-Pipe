@@ -1,6 +1,5 @@
 import dns from 'dns';
 dns.setDefaultResultOrder('ipv4first');
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatMistralAI } from "@langchain/mistralai"
 import { HumanMessage, SystemMessage, AIMessage, tool, createAgent, createMiddleware } from "langchain" // CHANGED
 import * as z from "zod"
@@ -17,16 +16,19 @@ const Chatgroq = new ChatGroq({
   maxRetries: 0, // CHANGED
 })
 
-const geminimodel = new ChatGoogleGenerativeAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  model: "gemini-3.8-flash",
-  maxRetries: 0, // fail ho to baar-baar retry nahi
-});
-
 const mistralmodel = new ChatMistralAI({
   apiKey: process.env.MISTRAL_API_KEY,
-  model: "mistral-large-latest",
+  model: "mistral-small-latest", // CHANGED
   maxRetries: 0, // CHANGED
+})
+
+// CHANGED: agent ka main model (Groq)
+const groqmodel = new ChatGroq({
+  apiKey: process.env.CHATGROQ_API_KEY,
+  model: "qwen/qwen3.8-27b",
+  temperature: 0,
+  reasoningEffort: "none",
+  maxRetries: 0,
 })
 
 // CHANGED: har model call par time limit
@@ -38,15 +40,15 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-// CHANGED: Mistral fail ya slow ho to Gemini
+// CHANGED: Groq fail ya slow ho to Mistral
 const fastFallback = createMiddleware({
   name: "fastFallback",
   wrapModelCall: async (request, handler) => {
     try {
       return await withTimeout(handler(request), 25000);
     } catch (err) {
-      console.error("Mistral failed, Gemini try:", err.message);
-      return await withTimeout(handler({ ...request, model: geminimodel }), 25000);
+      console.error("Groq failed, Mistral try:", err.message);
+      return await withTimeout(handler({ ...request, model: mistralmodel }), 25000);
     }
   },
 });
@@ -260,7 +262,7 @@ function getAgentForChat(chatId) {
   console.log(" AGENT TOOLS:", tools.map((t) => t.name));
 
   const agent = createAgent({
-    model: mistralmodel, // CHANGED
+    model: groqmodel, // CHANGED
     tools,
     systemPrompt: SYSTEM_PROMPT,
     middleware: [fastFallback], // CHANGED
