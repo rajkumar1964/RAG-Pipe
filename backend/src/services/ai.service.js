@@ -1,6 +1,6 @@
 import dns from 'dns';
 dns.setDefaultResultOrder('ipv4first');
-import { ChatMistralAI } from "@langchain/mistralai"
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { HumanMessage, SystemMessage, AIMessage, tool, createAgent, createMiddleware } from "langchain" // CHANGED
 import * as z from "zod"
 import { searchinternet } from "../services/internet.service.js";
@@ -16,10 +16,11 @@ const Chatgroq = new ChatGroq({
   maxRetries: 0, // CHANGED
 })
 
-const mistralmodel = new ChatMistralAI({
-  apiKey: process.env.MISTRAL_API_KEY,
-  model: "mistral-small-latest", // CHANGED
-  maxRetries: 0, // CHANGED
+// CHANGED: backup model (Mistral hata diya, uska billing active nahi hai)
+const geminimodel = new ChatGoogleGenerativeAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  model: "gemini-3.8-flash",
+  maxRetries: 0,
 })
 
 // CHANGED: agent ka main model (Groq)
@@ -40,15 +41,15 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-// CHANGED: Groq fail ya slow ho to Mistral
+// CHANGED: Groq fail ya slow ho to Gemini
 const fastFallback = createMiddleware({
   name: "fastFallback",
   wrapModelCall: async (request, handler) => {
     try {
       return await withTimeout(handler(request), 25000);
     } catch (err) {
-      console.error("Groq failed, Mistral try:", err.message);
-      return await withTimeout(handler({ ...request, model: mistralmodel }), 25000);
+      console.error("Groq failed, Gemini try:", err.message);
+      return await withTimeout(handler({ ...request, model: geminimodel }), 25000);
     }
   },
 });
@@ -126,8 +127,22 @@ Do NOT use it for stable general knowledge ("What is React?", "What is JWT?", "e
 - Do not share personal contact details of private individuals. Public office-holder details from official sources are okay.
 - Never show internal reasoning, tool names, or <think> text to the user.`;
 
+// CHANGED: search result chhota karo, warna Groq ki token limit cross hoti hai
+async function shortSearch(input) {
+  const raw = await searchinternet(input);
+  try {
+    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return data.results
+      .slice(0, 3)
+      .map(r => `${r.title}\n${r.url}\n${(r.content || "").slice(0, 600)}`)
+      .join("\n\n");
+  } catch {
+    return String(typeof raw === "string" ? raw : JSON.stringify(raw)).slice(0, 2500);
+  }
+}
+
 const searchInternetTool = tool(
-  searchinternet,
+  shortSearch,
   {
     name:"searchInternet",
     description: `Search the web for facts about people, officials, councillors, news, prices, current events, companies, or anything you are not 100% sure about. Use it whenever the user asks "who is", "details about", "latest", "current", or says "search". Always call this before saying you don't know. After the tool returns, answer using only the returned results. Never invent information.`,
@@ -282,7 +297,7 @@ export async function generateresponse(messages, chatId) {
   const agent = getAgentForChat(chatId);
 
   const formattedMessages = await Promise.all(
-    messages.slice(-12).map(async (msg) => { // CHANGED: sirf last 12 messages
+    messages.slice(-6).map(async (msg) => { // CHANGED: sirf last 6 messages
       if (msg.role === "user") {
         if (msg.imageurl) {
           const imageResponse = await fetch(msg.imageurl, { signal: AbortSignal.timeout(15000) }); // CHANGED
@@ -300,7 +315,7 @@ export async function generateresponse(messages, chatId) {
         }
         return new HumanMessage(msg.content);
       } else if (msg.role === "ai") {
-        return new AIMessage(msg.content);
+        return new AIMessage(String(msg.content).slice(0, 1000)); // CHANGED
       }
     })
   );
